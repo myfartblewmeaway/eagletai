@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Eaglet chat</title>
+<meta name="claude:search" content="Eaglet is an AI chatbot page where you type a message and get a streamed answer. It is black and white with an eagle logo and an animated speed-line background that follows the pointer.">
+<link href="https://fonts.googleapis.com/css2?family=Michroma&family=Exo+2:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#000;--fg:#fff;--dim:#a8a8a8;--line:#555;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.55 "Exo 2",system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;z-index:0}
+.app{position:relative;z-index:1;height:100%;display:flex;flex-direction:column}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 16px 8px 0;background:#000;border-bottom:1px solid var(--line)}
+header img{height:64px;max-width:70%;object-fit:contain;object-position:left}
+button{font:12px Michroma,sans-serif;background:#000;color:var(--fg);border:2px solid var(--fg);border-radius:10px;padding:10px 14px;cursor:pointer}
+button:hover,button.primary{background:var(--fg);color:#000}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px dashed var(--fg);outline-offset:3px}
+main{flex:1;overflow-y:auto;padding:16px}
+.col{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:16px;min-height:100%}
+#empty{margin:auto;text-align:center}
+#empty img{width:min(220px,55vw)}
+#empty h1{font:400 20px Michroma,sans-serif;margin:8px 0}
+#empty p{color:var(--dim);margin:0}
+.msg{white-space:pre-wrap;overflow-wrap:anywhere;max-width:85%;padding:10px 14px;border-radius:14px}
+.user{align-self:flex-end;background:var(--fg);color:#000;border-bottom-right-radius:2px}
+.bot{align-self:flex-start;background:rgba(0,0,0,.85);border:1px solid var(--fg);border-bottom-left-radius:2px}
+#status{max-width:720px;margin:0 auto;padding:0 16px;color:var(--dim);font-size:14px}
+.bar{display:flex;gap:8px;width:100%;max-width:752px;margin:0 auto;padding:12px 16px}
+textarea{flex:1;min-width:0;resize:none;font:inherit;background:#000;color:var(--fg);border:2px solid var(--fg);border-radius:12px;padding:10px 12px}
+[hidden]{display:none!important}
+nav{display:flex;gap:8px;margin-left:auto}
+header{flex-wrap:wrap}
+header img{max-width:45%}
+#chat{flex:1;min-height:0;display:flex;flex-direction:column}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<div class="app">
+  <header><img src="/eaglet-ai.png" alt="Eaglet AI"><nav></nav><button id="reset">New chat</button></header>
+  <section id="chat">
+  <main id="scroll"><div class="col" id="log" aria-live="polite">
+    <div id="empty"><img src="/eaglet-ai.png" alt=""><h1>Ask Eaglet</h1><p>Type a question below to start.</p></div>
+  </div></main>
+  <div id="status" role="status"></div>
+  <div class="bar">
+    <textarea id="box" rows="2" placeholder="Message Eaglet" aria-label="Message"></textarea>
+    <button id="send" class="primary" disabled>Send</button>
+  </div>
+  </section>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const log = $("log"), box = $("box"), send = $("send"), status = $("status"), empty = $("empty");
+let turns = [], ctl = null;
+
+function bubble(cls, text) {
+  empty.remove();
+  const el = document.createElement("div");
+  el.className = "msg " + cls;
+  el.textContent = text;
+  log.append(el);
+  $("scroll").scrollTop = $("scroll").scrollHeight;
+  return el;
+}
+function idle() { ctl = null; send.textContent = "Send"; send.disabled = false; }
+
+async function ask() {
+  const q = box.value.trim();
+  if (!q || ctl) return;
+  box.value = ""; status.textContent = "";
+  bubble("user", q);
+  const out = bubble("bot", "Thinking...");
+  const mine = ctl = new AbortController();
+  send.textContent = "Stop";
+  const history = [...turns.slice(-20), { role: "user", content: q }];
+  let got = "";
+  try {
+    const r = await fetch("/api/chat", { method: "POST", signal: mine.signal,
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ messages: history }) });
+    if (!r.ok) throw new Error(await r.text());
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (mine !== ctl) return;
+      out.textContent = got += value;
+      $("scroll").scrollTop = $("scroll").scrollHeight;
+    }
+    if (mine !== ctl) return;
+    if (!got) throw new Error("NVIDIA sent no text. Try another model.");
+    turns.push({ role: "user", content: q }, { role: "assistant", content: got });
+  } catch (e) {
+    if (mine !== ctl) return;
+    if (got) turns.push({ role: "user", content: q }, { role: "assistant", content: got });
+    else { out.remove(); box.value = q; }
+    status.textContent = e.name === "AbortError" ? "Stopped." : e.message || "The reply failed. Send it again.";
+  }
+  idle();
+}
+send.onclick = () => ctl ? ctl.abort() : ask();
+box.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask(); } };
+$("reset").onclick = () => {
+  if (ctl) { ctl.abort(); idle(); }
+  turns = []; status.textContent = "";
+  log.replaceChildren(empty);
+};
+send.disabled = false;
+
+/* Speed streaks converge toward a vanishing point that follows the pointer or a drag. */
+const sky = $("sky"), g = sky.getContext("2d");
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+let w = 0, h = 0, aim = .5, y = .5, last = 0;
+const streaks = Array.from({ length: 34 }, () => ({ t: Math.random(), lane: Math.random() * 2 - 1, v: .08 + Math.random() * .18 }));
+function size() {
+  const d = Math.min(devicePixelRatio || 1, 2);
+  w = innerWidth; h = innerHeight;
+  sky.width = w * d; sky.height = h * d;
+  g.setTransform(d, 0, 0, d, 0, 0);
+  draw(0);
+}
+function draw(dt) {
+  y += (aim - y) * Math.min(1, dt * 3);
+  g.clearRect(0, 0, w, h);
+  const tx = w * 1.15, ty = h * y;
+  for (const s of streaks) {
+    s.t = (s.t + s.v * dt) % 1;
+    const sy = h / 2 + s.lane * h;
+    const at = k => [-w * .2 + (tx + w * .2) * k, sy + (ty - sy) * k];
+    const a = at(s.t), b = at(Math.min(1, s.t + .22));
+    const wide = (1 - s.t) * 9 * Math.abs(s.lane) + 1;
+    g.fillStyle = `rgba(255,255,255,${.28 * Math.sin(Math.PI * s.t)})`;
+    g.beginPath();
+    g.moveTo(a[0], a[1] - wide); g.lineTo(b[0], b[1]); g.lineTo(a[0], a[1] + wide);
+    g.fill();
+  }
+}
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (!still.matches) draw(dt);
+  requestAnimationFrame(frame);
+}
+const point = e => { aim = e.clientY / innerHeight; };
+addEventListener("pointermove", point);
+addEventListener("pointerdown", point);
+addEventListener("resize", size);
+size(); requestAnimationFrame(frame);
+</script>
+<script src="/theme.js"></script>
+</body>
+</html>
